@@ -1,26 +1,56 @@
-FROM node:20-slim
+function rodarClaudeCode(prompt, workDir) {
+  return new Promise((resolve, reject) => {
+    console.log(`[Builder] Iniciando Claude Code em: ${workDir}`);
+    console.log(`[Builder] Prompt: ${prompt.substring(0, 200)}...`);
 
-WORKDIR /app
+    const claude = spawn('claude', [
+      '-p', prompt,
+      '--allowedTools', 'Bash,Read,Write,Edit',
+      '--dangerously-skip-permissions',
+      '--output-format', 'json'
+    ], {
+      cwd: workDir,
+      env: {
+        ...process.env,
+        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+        GIT_AUTHOR_NAME: 'Forja Builder',
+        GIT_AUTHOR_EMAIL: 'builder@forja.com.br',
+        GIT_COMMITTER_NAME: 'Forja Builder',
+        GIT_COMMITTER_EMAIL: 'builder@forja.com.br',
+      },
+      timeout: 600000 // 10 minutos
+    });
 
-# Instala git
-RUN apt-get update && apt-get install -y git && rm -rf /var/lib/apt/lists/*
+    let output = '';
+    let errorOutput = '';
 
-# Instala Claude Code globalmente
-RUN npm install -g @anthropic-ai/claude-code
+    claude.stdout.on('data', (data) => {
+      const text = data.toString();
+      output += text;
+      console.log('[Claude stdout]', text.substring(0, 300));
+    });
 
-# Cria usuário não-root
-RUN useradd -m -u 1001 builder
-RUN chown -R builder:builder /app
+    claude.stderr.on('data', (data) => {
+      const text = data.toString();
+      errorOutput += text;
+      console.log('[Claude stderr]', text.substring(0, 300));
+    });
 
-# Copia arquivos
-COPY --chown=builder:builder package*.json ./
-RUN npm install
+    claude.on('close', (code) => {
+      console.log(`[Builder] Claude Code terminou com código: ${code}`);
+      console.log(`[Builder] Output total: ${output.length} chars`);
+      console.log(`[Builder] Error total: ${errorOutput.length} chars`);
+      
+      if (code === 0) {
+        resolve(output);
+      } else {
+        reject(new Error(`Claude Code falhou com código ${code}: ${errorOutput.substring(0, 500)}`));
+      }
+    });
 
-COPY --chown=builder:builder . .
-
-# Muda para usuário não-root
-USER builder
-
-EXPOSE 3000
-
-CMD ["node", "index.js"]
+    claude.on('error', (err) => {
+      console.log(`[Builder] Erro spawn: ${err.message}`);
+      reject(new Error(`Erro ao iniciar Claude Code: ${err.message}`));
+    });
+  });
+}
