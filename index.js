@@ -1,8 +1,8 @@
 const express = require('express');
-const { execSync, spawn } = require('child_process');
+const { spawn } = require('child_process');
+const { execSync } = require('child_process');
 const { Pool } = require('pg');
 const fs = require('fs');
-const path = require('path');
 const axios = require('axios');
 
 const app = express();
@@ -16,10 +16,8 @@ const GITHUB_REPO = 'nexus';
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 
-// Health check
-app.get('/', (req, res) => res.json({ status: 'Builder Service v2 running' }));
+app.get('/', (req, res) => res.json({ status: 'Builder Service v3 running' }));
 
-// Gera slug a partir do nome da empresa
 function gerarSlug(nome) {
   return nome
     .toLowerCase()
@@ -30,106 +28,124 @@ function gerarSlug(nome) {
     .substring(0, 40);
 }
 
-// Monta o prompt com dados do lead
-function montarPrompt(lead, slug, workDir) {
-  return `/ui-ux-pro-max construa um site sobre ${lead.categoria} localizado em ${lead.cidade}.
+function montarPrompt(lead, slug) {
+  return `Crie um site completo, moderno e premium para ${lead.nome}, um negócio de ${lead.categoria} localizado em ${lead.cidade}.
 
-Nome: ${lead.nome}
-Telefone: ${lead.telefone}
-Endereço: ${lead.endereco}
-${lead.rating ? `Avaliação: ${lead.rating} estrelas (${lead.total_reviews} avaliações)` : ''}
-${lead.website_url ? `Website atual: ${lead.website_url}` : ''}
+Informações do negócio:
+- Nome: ${lead.nome}
+- Telefone: ${lead.telefone}
+- Endereço: ${lead.endereco}
+${lead.rating ? `- Avaliação: ${lead.rating} estrelas (${lead.total_reviews} avaliações)` : ''}
+${lead.website_url ? `- Website atual: ${lead.website_url}` : ''}
 
-Qualidade: altíssima qualidade, premium, realista e interativo com cliques e scroll.
+Requisitos técnicos:
+- Stack: React + Vite + Tailwind CSS
+- Qualidade: altíssima, premium, realista
+- Totalmente responsivo
+- Animações suaves no scroll
+- Interativo com hover e cliques
 
-Estrutura: hero no topo, seção com imagens, avaliações, serviços, sobre a empresa, localização/maps.
+Seções obrigatórias:
+1. Hero com imagem de fundo e CTA
+2. Serviços oferecidos
+3. Avaliações/depoimentos
+4. Sobre o negócio
+5. Localização com Google Maps embed
+6. Rodapé com contato e redes sociais
 
-Utilize essas informações para aperfeiçoar o site.
+Passos a executar:
+1. Crie todos os arquivos do projeto React+Vite na pasta atual
+2. Execute: npm install
+3. Execute: git add -A
+4. Execute: git commit -m "feat: site ${slug} gerado pela Forja"
+5. Execute: git push origin main
 
-Crie o site na pasta atual (${workDir}).
-Faça commit e push no GitHub no repositório ${GITHUB_OWNER}/${GITHUB_REPO} na pasta clientes/${slug}/.
-
-Não faça esclarecimentos — execute diretamente.`;
+Execute tudo diretamente sem fazer perguntas ou pedir confirmações.`;
 }
 
-// Roda Claude Code headless
 function rodarClaudeCode(prompt, workDir) {
   return new Promise((resolve, reject) => {
-    console.log(`Rodando Claude Code em: ${workDir}`);
+    console.log(`[Builder] Iniciando Claude Code em: ${workDir}`);
 
     const claude = spawn('claude', [
       '-p', prompt,
       '--allowedTools', 'Bash,Read,Write,Edit',
       '--dangerously-skip-permissions',
-      '--output-format', 'json'
+      '--output-format', 'json',
+      '--max-turns', '30'
     ], {
       cwd: workDir,
       env: {
         ...process.env,
         ANTHROPIC_API_KEY,
+        HOME: '/home/builder',
         GIT_AUTHOR_NAME: 'Forja Builder',
         GIT_AUTHOR_EMAIL: 'builder@forja.com.br',
         GIT_COMMITTER_NAME: 'Forja Builder',
         GIT_COMMITTER_EMAIL: 'builder@forja.com.br',
       },
-      timeout: 300000 // 5 minutos
+      timeout: 600000
     });
 
     let output = '';
     let errorOutput = '';
 
     claude.stdout.on('data', (data) => {
-      output += data.toString();
-      console.log('[Claude]', data.toString().substring(0, 100));
+      const text = data.toString();
+      output += text;
+      console.log('[Claude stdout]', text.substring(0, 500));
     });
 
     claude.stderr.on('data', (data) => {
-      errorOutput += data.toString();
+      const text = data.toString();
+      errorOutput += text;
+      console.log('[Claude stderr]', text.substring(0, 500));
     });
 
     claude.on('close', (code) => {
+      console.log(`[Builder] Claude Code terminou com código: ${code}`);
+      console.log(`[Builder] Output total: ${output.length} chars`);
+
       if (code === 0) {
         resolve(output);
       } else {
-        reject(new Error(`Claude Code falhou com código ${code}: ${errorOutput}`));
+        reject(new Error(`Claude Code falhou (código ${code}): ${errorOutput.substring(0, 500)}`));
       }
     });
 
     claude.on('error', (err) => {
+      console.log(`[Builder] Erro spawn: ${err.message}`);
       reject(new Error(`Erro ao iniciar Claude Code: ${err.message}`));
     });
   });
 }
 
-// Prepara diretório de trabalho
 function prepararDiretorio(slug) {
   const workDir = `/tmp/forja-${slug}-${Date.now()}`;
   fs.mkdirSync(workDir, { recursive: true });
 
-  // Configura git
-  execSync(`git init`, { cwd: workDir });
+  execSync(`git init -b main`, { cwd: workDir });
   execSync(`git config user.email "builder@forja.com.br"`, { cwd: workDir });
   execSync(`git config user.name "Forja Builder"`, { cwd: workDir });
-  execSync(`git remote add origin https://${GITHUB_TOKEN}@github.com/${GITHUB_OWNER}/${GITHUB_REPO}.git`, { cwd: workDir });
 
-  // Clona só a pasta clientes do nexus
-  try {
-    execSync(`git clone --depth 1 --filter=blob:none --sparse https://${GITHUB_TOKEN}@github.com/${GITHUB_OWNER}/${GITHUB_REPO}.git .`, { cwd: workDir });
-    execSync(`git sparse-checkout set clientes/${slug}`, { cwd: workDir });
-  } catch (err) {
-    console.log('Clone falhou, inicializando repo vazio:', err.message);
-  }
+  const remoteUrl = `https://${GITHUB_TOKEN}@github.com/${GITHUB_OWNER}/${GITHUB_REPO}.git`;
+  execSync(`git remote add origin ${remoteUrl}`, { cwd: workDir });
 
-  return workDir;
+  const clienteDir = `${workDir}/clientes/${slug}`;
+  fs.mkdirSync(clienteDir, { recursive: true });
+
+  console.log(`[Builder] Diretório preparado: ${clienteDir}`);
+  return { workDir, clienteDir };
 }
 
-// Cria projeto no Vercel
 async function deployVercel(slug) {
+  const projectName = `forja-${slug}`;
+
   try {
-    const response = await axios.post(
+    await axios.post(
       'https://api.vercel.com/v1/projects',
       {
-        name: `forja-${slug}`,
+        name: projectName,
         gitRepository: {
           type: 'github',
           repo: `${GITHUB_OWNER}/${GITHUB_REPO}`,
@@ -144,17 +160,18 @@ async function deployVercel(slug) {
         },
       }
     );
-
-    const url = `https://forja-${slug}.vercel.app`;
-    console.log(`Projeto Vercel criado: ${url}`);
-    return url;
+    console.log(`[Vercel] Projeto criado: ${projectName}`);
   } catch (err) {
-    console.error('Erro Vercel:', err.response?.data || err.message);
-    return `https://forja-${slug}.vercel.app`;
+    if (err.response?.data?.error?.code === 'conflict') {
+      console.log(`[Vercel] Projeto já existe: ${projectName}`);
+    } else {
+      console.error('[Vercel] Erro:', err.response?.data || err.message);
+    }
   }
+
+  return `https://${projectName}.vercel.app`;
 }
 
-// Atualiza lead no Postgres
 async function atualizarLead(leadId, siteUrl, repoPath, status = 'gerado') {
   await pool.query(
     `UPDATE leads SET status = $1, site_gerado_url = $2, repo_path = $3, atualizado_em = NOW() WHERE id = $4`,
@@ -162,42 +179,33 @@ async function atualizarLead(leadId, siteUrl, repoPath, status = 'gerado') {
   );
 }
 
-// Limpa diretório temporário
 function limparDiretorio(workDir) {
   try {
     execSync(`rm -rf ${workDir}`);
+    console.log(`[Builder] Diretório limpo: ${workDir}`);
   } catch (err) {
-    console.error('Erro ao limpar diretório:', err.message);
+    console.error('[Builder] Erro ao limpar diretório:', err.message);
   }
 }
 
-// Endpoint principal
 app.post('/gerar-site', async (req, res) => {
   const lead = req.body;
   console.log(`\n=== Gerando site para: ${lead.nome} ===`);
 
   const slug = gerarSlug(lead.nome);
-  const workDir = `/tmp/forja-${slug}-${Date.now()}`;
+  let workDir = null;
 
   try {
-    // Prepara diretório
-    fs.mkdirSync(workDir, { recursive: true });
-    execSync(`git init`, { cwd: workDir });
-    execSync(`git config user.email "builder@forja.com.br"`, { cwd: workDir });
-    execSync(`git config user.name "Forja Builder"`, { cwd: workDir });
-    execSync(`git remote add origin https://${GITHUB_TOKEN}@github.com/${GITHUB_OWNER}/${GITHUB_REPO}.git`, { cwd: workDir });
+    const dirs = prepararDiretorio(slug);
+    workDir = dirs.workDir;
 
-    // Monta prompt
-    const prompt = montarPrompt(lead, slug, workDir);
+    const prompt = montarPrompt(lead, slug);
 
-    // Roda Claude Code headless
-    await rodarClaudeCode(prompt, workDir);
+    await rodarClaudeCode(prompt, dirs.clienteDir);
 
-    // Deploy no Vercel
     const siteUrl = await deployVercel(slug);
     const repoPath = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/tree/main/clientes/${slug}`;
 
-    // Atualiza Postgres
     await atualizarLead(lead.id, siteUrl, repoPath);
 
     console.log(`✅ Site gerado: ${siteUrl}`);
@@ -215,13 +223,13 @@ app.post('/gerar-site', async (req, res) => {
     await pool.query(
       `UPDATE leads SET status = 'erro', erro_msg = $1, tentativas = tentativas + 1, atualizado_em = NOW() WHERE id = $2`,
       [err.message.substring(0, 500), lead.id]
-    );
+    ).catch(() => {});
 
     res.status(500).json({ success: false, error: err.message });
   } finally {
-    limparDiretorio(workDir);
+    if (workDir) limparDiretorio(workDir);
   }
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Builder Service v2 rodando na porta ${PORT}`));
+app.listen(PORT, () => console.log(`Builder Service v3 rodando na porta ${PORT}`));
