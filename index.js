@@ -69,6 +69,7 @@ function rodarClaudeCode(prompt, workDir) {
 
     const claude = spawn('claude', [
       '-p', prompt,
+      '--model', 'claude-sonnet-4-5',
       '--allowedTools', 'Bash,Read,Write,Edit',
       '--dangerously-skip-permissions',
       '--output-format', 'json',
